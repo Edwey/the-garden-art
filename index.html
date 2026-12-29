@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title>The Garden of One Eye</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<canvas id="stage"></canvas>
+
+<!-- Start overlay: dedication + begin -->
+<div id="intro" class="overlay">
+  <div class="panel">
+    <div class="kicker">a tiny film made of characters</div>
+    <h1 class="title">the garden<br>of one eye</h1>
+    <p class="dedicate">dedicate this garden to</p>
+    <input id="nameInput" type="text" maxlength="18" placeholder="a name" autocomplete="off" spellcheck="false">
+    <button id="beginBtn">enter the garden</button>
+    <p class="hint">headphones recommended · best with sound on</p>
+  </div>
+</div>
+
+<!-- Flower pick hint -->
+<div id="pickHint" class="overlay hidden">
+  <div class="pick-text">touch a flower<br><span>or press 1 – = to choose</span></div>
+</div>
+
+<script src="js/lines.js"></script>
+<script src="js/ascii.js"></script>
+<script src="js/text.js"></script>
+<script src="js/flowers.js"></script>
+<script src="js/eye.js"></script>
+<script src="js/audio.js"></script>
+<script src="js/main.js"></script>
+</body>
+</html>
