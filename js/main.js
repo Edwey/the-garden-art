@@ -105,7 +105,7 @@ function buildEyeScene(kind) {
   const cx = G.cols / 2;
   const cy = kind === "merge" ? G.rows * 0.26 : G.rows * 0.44;
   const scale = (kind === "merge" ? 0.85 : 1) * clamp(Math.min(G.cols / 150, G.rows / 80), 0.6, 1.1);
-  G.eye = buildEye(cx, cy, scale, G.quality);
+  G.eye = buildEye(cx, cy, scale, G.quality * 0.7);
   G.eyeParts = [];
   for (const s of G.eye.parts) {
     const c = (tinted && tint && (s.meta.kind === "iris" || s.meta.kind === "limbal" || s.meta.kind === "spark"))
@@ -152,7 +152,7 @@ function buildFlowers() {
     const spacing = G.cols / (inRow + 1);
     const gx = spacing * (col + 1) + (G.cols - spacing * (inRow + 1)) / 2;
     const gy = grounds[row];
-    const raw = def.emit(1);
+    const raw = def.emit(1, G.quality * 0.75);
     let yMax = 0;
     for (const s of raw) yMax = Math.max(yMax, s.y);
     const parts = [];
@@ -164,10 +164,13 @@ function buildFlowers() {
         wy + (Math.random() - 0.5) * G.rows,
         sp.ch, sp.c, "flower");
       p.flower = i;
+      p.sx = sp.x; p.sy = sp.y;          // flower-local spec coords
       p.bloomD = sp.d || 0;
       p.isStem = sp.y > yMax * 0.7;
       p.baseC = sp.c.slice();
       p.baseCh = sp.ch;
+      p.alpha = sp.a !== undefined ? sp.a : 1;
+      p.mote = !!sp.mote;
       parts.push(p);
     }
     G.parts.push(...parts);
@@ -175,8 +178,8 @@ function buildFlowers() {
   });
 }
 
-/* world target for one flower particle, honoring scene choreography */
-function flowerTarget(f, p, bloom) {
+/* scene choreography frame for a flower: {ox,oy,k} — origin + scale */
+function flowerFrame(f) {
   let ox = f.gx, oy = f.gy, sc = 1;
   const post = ["chosen", "bouquet", "merge", "endcard"].includes(G.scene);
   if (post) {
@@ -193,19 +196,86 @@ function flowerTarget(f, p, bloom) {
       const radX = G.cols * 0.3, radY = G.rows * 0.15;
       const headY = G.rows * 0.55 + Math.sin(a) * radY;
       const headX = G.cols / 2 + Math.cos(a) * radX;
-      // convert desired head-center back to a ground point
       const headLift = f.yMax * f.K * sc * 0.55;
       ox = lerp(f.gx, headX, t);
       oy = lerp(f.gy, headY + headLift, t);
       sc = lerp(1, 0.8, t);
     }
   }
-  const k = f.K * sc;
-  const bx = ox + p.x * k;
-  const by = oy - (f.yMax - p.y) * k;
+  return { ox, oy, k: f.K * sc };
+}
+
+/* world target for one flower particle, honoring scene choreography */
+function flowerTarget(f, p, bloom) {
+  const fr = flowerFrame(f);
+  const bx = fr.ox + p.sx * fr.k;
+  const by = fr.oy - (f.yMax - p.sy) * fr.k;
   // bloom: grow from bloom origin
-  const obx = ox, oby = oy - f.yMax * f.K * sc * 0.55;
+  const obx = fr.ox, oby = fr.oy - f.yMax * fr.k * 0.55;
   return [lerp(obx, bx, bloom), lerp(oby, by, bloom)];
+}
+
+/* ---------- flower sprites: render a bloomed flower once, blit per frame ---------- */
+
+function buildFlowerSprite(f) {
+  const k = f.K; // cells per unit at sc = 1
+  let minX = 1e9, minY = 1e9, maxX = -1e9, maxY = -1e9;
+  for (const p of f.parts) {
+    minX = Math.min(minX, p.sx); maxX = Math.max(maxX, p.sx);
+    minY = Math.min(minY, p.sy); maxY = Math.max(maxY, p.sy);
+  }
+  const pad = 1.5;
+  minX -= pad; minY -= pad; maxX += pad; maxY += pad;
+  f.minX = minX; f.minY = minY; f.maxX = maxX; f.maxY = maxY;
+  const w = Math.max(2, Math.ceil((maxX - minX) * k * G.cell));
+  const h = Math.max(2, Math.ceil((maxY - minY) * k * G.cell));
+  const cv = document.createElement("canvas");
+  cv.width = w; cv.height = h;
+  const g = cv.getContext("2d");
+  g.font = `${Math.round(G.cell * 0.92)}px "Courier New",monospace`;
+  g.textAlign = "center"; g.textBaseline = "middle";
+  for (const p of f.parts) {
+    g.fillStyle = css(p.baseC, p.alpha);
+    g.fillText(p.baseCh, (p.sx - minX) * k * G.cell, (p.sy - minY) * k * G.cell);
+  }
+  f.sprite = { cv, w, h };
+  for (const p of f.parts) p.hidden = true;
+}
+
+function drawFlowerSprite(f) {
+  if (!f.sprite) return;
+  const fr = flowerFrame(f);
+  const left = fr.ox + f.minX * fr.k;
+  const top = fr.oy - (f.yMax - f.minY) * fr.k;
+  const w = (f.maxX - f.minX) * fr.k * G.cell;
+  const h = (f.maxY - f.minY) * fr.k * G.cell;
+  const hovered = G.scene === "pick" && G.hoverFlower === f.index;
+  const pulse = hovered ? 1 + Math.sin(G.time * 5) * 0.015 : 1;
+  ctx.drawImage(f.sprite.cv, left * G.cell, top * G.cell, w * pulse, h * pulse);
+}
+
+function dissolveFlower(f) {
+  if (!f.sprite) return;
+  f.sprite = null;
+  const rnd = Math.random;
+  for (const p of f.parts) {
+    p.hidden = false;
+    if (p.isStem) continue;                    // stems stay planted
+    const r = rnd();
+    if (r < 0.08) {                            // a few petals drift away
+      const [tx, ty] = flowerTarget(f, p, 1);
+      p.x = tx; p.y = ty;
+      p.mode = "free";
+      const a = Math.random() * Math.PI * 2;
+      p.vx = Math.cos(a) * (0.3 + Math.random() * 0.7);
+      p.vy = -(0.6 + Math.random() * 1.4);
+      p.life = 6 + Math.random() * 4;
+    } else if (r < 0.12) {
+      // sparse ghost petals remain
+    } else {
+      p.dead = true;
+    }
+  }
 }
 
 /* ---------------- name + line ---------------- */
@@ -345,9 +415,17 @@ function updFlowers(dt) {
     if (f.bloomT >= 0 && f.bloomT < 1) f.bloomT = Math.min(1, f.bloomT + dt / 3.4);
 
     const dissolving = G.scene === "merge" || G.scene === "endcard";
+    if (dissolving && f.sprite) dissolveFlower(f);
+
+    if (f.bloomT >= 1 && !f.sprite && !dissolving) buildFlowerSprite(f);
+    if (f.sprite) continue; // blitted as one image — particles hidden
+
     for (const p of f.parts) {
+      if (p.hidden || p.dead) continue;
       if (dissolving && !p.isStem && p.mode !== "free") {
         p.mode = "free";
+        const [tx0, ty0] = flowerTarget(f, p, 1);
+        p.x = tx0; p.y = ty0;
         const a = Math.random() * Math.PI * 2;
         const sp = 0.4 + Math.random() * 1.1;
         p.vx = Math.cos(a) * sp;
@@ -358,19 +436,16 @@ function updFlowers(dt) {
 
       const d = p.bloomD || 0;
       const bloom = f.bloomT < 0 ? 0 : easeOut(clamp(f.bloomT * 1.2 - d * 0.4, 0, 1));
-      const [tx, ty] = flowerTarget(f, p, bloom);
-      const sway = Math.sin(G.time * 0.8 + f.index * 1.7 + p.seed * 0.1) * 0.35 * Math.min(1, Math.abs(p.x) / 30 + 0.4);
+      const [bx, by] = flowerTarget(f, p, bloom);
+      // pollen motes drift on their own small orbits
+      const tx = bx + (p.mote ? Math.sin(G.time * 0.9 + p.seed) * 1.1 : 0);
+      const ty = by + (p.mote ? Math.cos(G.time * 0.7 + p.seed) * 0.9 : 0);
+      const sway = Math.sin(G.time * 0.8 + f.index * 1.7 + p.seed * 0.1) * 0.35 * Math.min(1, Math.abs(p.sx) / 8 + 0.4);
       const kk = 1 - Math.pow(0.002, dt);
       p.x = lerp(p.x, tx + sway, kk);
       p.y = lerp(p.y, ty, kk);
-      // hover highlight during pick
-      if (G.scene === "pick" && G.hoverFlower === f.index) {
-        p.ch = "*+#"[p.seed % 3];
-        p.c = mixRgb(p.baseC, [255, 255, 255], 0.3);
-      } else {
-        p.c = p.baseC;
-        p.ch = p.baseCh;
-      }
+      p.c = p.baseC;
+      p.ch = p.baseCh;
     }
   }
 }
@@ -543,8 +618,11 @@ function draw() {
     ctx.restore();
   }
 
+  // bloomed flowers as sprites (cheap blits)
+  for (const f of G.flowers) if (f.sprite) drawFlowerSprite(f);
+
   for (const p of G.parts) {
-    if (p.dead || p.alpha <= 0.02) continue;
+    if (p.dead || p.hidden || p.alpha <= 0.02) continue;
     if (p.ch === " ") continue;
     ctx.fillStyle = css(p.c, p.alpha);
     ctx.fillText(p.ch, p.x * G.cell, p.y * G.cell);
